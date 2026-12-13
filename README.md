@@ -11,6 +11,10 @@ The package produces two fingerprints:
 * `smbfp_cl` - the original fingerprint, for SMB1 clients
 * `smbfp_ext` - an extended fingerprint for SMB2/3 clients
 
+## Requirements
+Zeek 7.1 or newer. The SMB2/3 fingerprint reads the client's session establishment through the stream
+event analyzer, which older versions do not have.
+
 ## Fields used to generate fingerprint
 In order to fingerprint SMB clients, I had to determine which fields could possibly change based on the client software used. 
 

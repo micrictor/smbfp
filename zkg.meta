@@ -3,3 +3,4 @@ description = Fingerprints SMB clients from the unencrypted session establishmen
 credits = Michael Torres <mic.ric.tor@gmail.com>
 tags = smb, smb2, smb3, fingerprint, encryption, ntlm, forensics
 script_dir = scripts
+depends = zeek >=7.1.0

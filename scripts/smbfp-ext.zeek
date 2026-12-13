@@ -13,7 +13,9 @@
 ##!
 ##! Zeek's SMB analyzer does not expose capabilities, the request's negotiate
 ##! contexts or the raw NTLMSSP flags, so the client stream is parsed here
-##! directly from tcp_contents until both messages have been seen.
+##! directly. Zeek's stream event analyzer delivers it (stream_deliver) and is
+##! removed from the connection as soon as both messages have been seen, so
+##! the data transferred after the session establishment costs nothing extra.
 
 @load base/protocols/smb
 @load base/frameworks/intel
@@ -73,10 +75,7 @@ redef record SMB::TreeInfo += {
 	smbfp_ext: string &log &optional;
 };
 
-redef tcp_content_delivery_ports_orig += {
-	[139/tcp] = T,
-	[445/tcp] = T,
-};
+const ports = { 139/tcp, 445/tcp };
 
 type State: record {
 	buf:          string &default="";
@@ -94,8 +93,6 @@ type State: record {
 	ntlm_flags:   string &default="";
 	## Client data was lost before the fingerprint was complete.
 	gap:          bool   &default=F;
-	## Sequence number expected for the next chunk of client data.
-	next_seq:     count  &optional;
 	## The fingerprint, once logged.
 	fp:           string &optional;
 };
@@ -240,6 +237,15 @@ function finish(c: connection)
 	s$done = T;
 	s$buf = "";
 
+	# Nothing more is needed from this connection's payload. When called
+	# from connection_state_remove the connection may already be gone.
+	if ( connection_exists(c$id) )
+		{
+		local aid = lookup_connection_analyzer_id(c$id, Analyzer::ANALYZER_STREAM_EVENT);
+		if ( aid != 0 )
+			disable_analyzer(c$id, aid, F);
+		}
+
 	# Pure SMB1 connections are covered by the legacy fingerprint only.
 	if ( ! s$have_neg )
 		return;
@@ -314,7 +320,7 @@ function process_message(c: connection, msg: string)
 		finish(c);
 	}
 
-event tcp_contents(c: connection, is_orig: bool, seq: count, contents: string)
+event stream_deliver(c: connection, is_orig: bool, data: string)
 	{
 	if ( ! is_orig )
 		return;
@@ -326,13 +332,7 @@ event tcp_contents(c: connection, is_orig: bool, seq: count, contents: string)
 	if ( s$done )
 		return;
 
-	# Zeek does not raise content_gap for every hole (e.g. not when the
-	# SYN-ACK was missed), so also check that the client data is contiguous.
-	if ( s?$next_seq && seq != s$next_seq )
-		s$gap = T;
-	s$next_seq = seq + |contents|;
-
-	s$buf = s$buf + contents;
+	s$buf = s$buf + data;
 
 	# Split into NetBIOS session service / direct TCP frames:
 	# 1 byte type, 3 bytes big-endian length.
@@ -355,9 +355,9 @@ event tcp_contents(c: connection, is_orig: bool, seq: count, contents: string)
 		finish(c);
 	}
 
-event content_gap(c: connection, is_orig: bool, seq: count, length: count)
+event stream_undelivered(c: connection, is_orig: bool, seq: count, len: count)
 	{
-	if ( ! is_orig || c$id$resp_p !in tcp_content_delivery_ports_orig )
+	if ( ! is_orig )
 		return;
 
 	if ( ! c?$smbfp_ext )
@@ -390,6 +390,7 @@ event smb2_message(c: connection, hdr: SMB2::Header, is_orig: bool) &priority=4
 
 event zeek_init() &priority=5
 	{
+	Analyzer::register_for_ports(Analyzer::ANALYZER_STREAM_EVENT, ports);
 	Log::create_stream(smbfp::LOG, Log::Stream($columns=Info, $ev=log_smbfp,
 	                                           $path="smbfp", $policy=log_policy));
 	}
